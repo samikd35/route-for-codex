@@ -158,7 +158,7 @@ class Fixture:
     def reply(self, account, payload):
         self.calls.append((account, payload['model'], self.stage))
         assert payload['model'] == (ASTRA if self.stage == 'astra-check' else SOL)
-        assert account == ('route' if self.stage in ('edit', 'route-recall', 'astra-check') else 'native')
+        assert account == ('route' if self.stage in ('edit', 'route-recall', 'astra-check', 'funded') else 'native')
         items = payload['input']
         outputs = {x['call_id']: str(x['output']) for x in items if x.get('type') == 'function_call_output'}
         call_id = 'call_' + self.stage
@@ -173,7 +173,10 @@ class Fixture:
             self.tools.append(call_id)
             return dict(type='function_call', name='exec_command', id='fc_' + self.stage,
                         call_id=call_id, arguments=json.dumps({'cmd': cmd}))
-        if self.stage == 'read':
+        if self.stage in ('remember', 'funded', 'after-quota'):
+            assert any(self.nonce in json.dumps(item.get('content')) for item in items if item.get('role') == 'user')
+            answer = self.nonce if self.stage == 'after-quota' else 'Acknowledged.'
+        elif self.stage == 'read':
             assert self.nonce in outputs[call_id]
             answer = 'Read the value.'  # Later turns must retrieve it from the original tool result.
         elif self.stage == 'edit':
@@ -226,6 +229,16 @@ class Fixture:
                     self.credential()
                     assert self.path == '/v1/responses', self.path
                     payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    if fixture.stage == 'exhausted' and account == 'route':
+                        fixture.calls.append((account, payload['model'], fixture.stage))
+                        body = json.dumps({'error': {'type': 'insufficient_quota', 'code': 'insufficient_quota',
+                                                    'message': 'Your project has insufficient quota.'}}).encode()
+                        self.send_response(429)
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                     item = fixture.reply(account, payload)
                     response = dict(id=f'resp_{len(fixture.calls)}', object='response', output=[])
                     self.send_response(200)

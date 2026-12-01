@@ -1,16 +1,20 @@
+from contextlib import closing
 import json
 import http.client
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 from route.check import check
 from route.cli import Session, execute
 from route.models import eligible, selection
+from route.relay import control
 from route.settings import config
+from tests.combined import Fixture
 from tests.fixture import free_port, provider
 
 
@@ -133,6 +137,119 @@ class SetupTest(unittest.TestCase):
                 self.assertFalse(s.active())
             finally:
                 s.stop()
+
+    def test_native_endpoint_survives_relay_loss_and_disconnect(self):
+        version = '0.171.0'
+        model = 'gpt-6.2-sol'
+        row = {'slug': model, 'supported_reasoning_levels': [{'effort': 'medium'}]}
+        native = Fixture(row, '')
+        native.reply = Mock(return_value={'type': 'message', 'role': 'assistant', 'content': []})
+        headers = {'Authorization': 'Bearer fixture-native', 'ChatGPT-Account-ID': 'fixture-workspace',
+                   'Content-Type': 'application/json', 'Version': version}
+
+        with tempfile.TemporaryDirectory() as d, native.upstream('native') as upstream, \
+                patch.dict(os.environ, ROUTE_HOME=d, CODEX_HOME=d), patch('route.cli.PORT', free_port()), \
+                patch('route.picker.NATIVE_URL', upstream), patch('route.picker.native_login', return_value=True), \
+                patch('route.cli.discover', return_value={'models': [row]}), patch('route.cli.check'), \
+                patch('route.cli.vault') as store:
+            store.return_value.get_password.return_value = 'fixture-route'
+            auth = Path(d) / 'auth.json'
+            auth.write_text(json.dumps({'tokens': {'access_token': 'fixture-native', 'account_id': 'fixture-workspace'}}))
+            auth.chmod(0o600)
+            session = Session()
+            session.load()
+            prompt = Mock()
+
+            def request(method, path, slug=None, request_headers=headers):
+                with closing(http.client.HTTPConnection('127.0.0.1', cached_port, timeout=3)) as connection:
+                    connection.request(method, path, json.dumps({'model': slug}) if slug else None,
+                                       request_headers)
+                    response = connection.getresponse()
+                    return response.status, response.read()
+
+            try:
+                execute(session, 'connect', prompt, initial_key='fixture-route')
+                cached_port = session.state['picker_port']
+                old_lease = (session.home / 'picker.token').read_text()
+                self.assertEqual(execute(session, 'status', prompt), 'Connected.')
+                self.assertEqual(request('POST', '/v1/responses', model)[0], 200)
+
+                control(session.admin, '/stop')
+                for _ in range(100):
+                    if not session.active():
+                        break
+                    time.sleep(.02)
+                self.assertFalse(session.active())
+                self.assertIn('Project relay is unavailable', execute(session, 'status', prompt))
+                self.assertEqual(request('POST', '/v1/responses', model)[0], 200)
+                self.assertEqual(request('POST', '/v1/responses', 'route-' + model)[0], 502)
+
+                execute(session, 'disconnect', prompt)
+                self.assertTrue(execute(session, 'status', prompt).startswith('Disconnected.'))
+                self.assertNotIn('openai_base_url', config())
+                self.assertEqual(request('POST', '/v1/responses', model)[0], 200)
+                status, body = request('GET', f'/v1/models?client_version={version}')
+                self.assertEqual(status, 200)
+                self.assertEqual([m['slug'] for m in json.loads(body)['models']], [model])
+                self.assertEqual(request('POST', '/v1/responses', 'route-' + model)[0], 503)
+                self.assertEqual(request('GET', f'/v1/models?client_version={version}',
+                                         request_headers={'X-Route-Token': 'Bearer ' + old_lease})[0], 401)
+                self.assertEqual(native.reply.call_count, 3)
+                self.assertFalse(native.errors)
+
+                execute(session, 'reconnect', prompt)
+                self.assertEqual(session.state['picker_port'], cached_port)
+                self.assertNotEqual((session.home / 'picker.token').read_text(), old_lease)
+                status, body = request('GET', f'/v1/models?client_version={version}')
+                self.assertEqual(status, 200)
+                self.assertEqual([m['slug'] for m in json.loads(body)['models']], [model, 'route-' + model])
+
+                def stop_relay(admin, path):
+                    self.assertNotIn('openai_base_url', config())
+                    self.assertFalse((session.home / 'picker.token').exists())
+                    return control(admin, path)
+
+                with patch('route.cli.control', side_effect=stop_relay):
+                    execute(session, 'disconnect', prompt)
+                self.assertFalse(session.active())
+                self.assertEqual(request('POST', '/v1/responses', model)[0], 200)
+            finally:
+                session.stop()
+
+    def test_status_and_reconnect_when_only_the_gateway_has_stopped(self):
+        from route.picker import start_gateway
+
+        row = {'slug': 'gpt-6.2-sol', 'supported_reasoning_levels': [{'effort': 'medium'}]}
+        with tempfile.TemporaryDirectory(dir=None if os.name == 'nt' else '/tmp') as root, patch.dict(os.environ, ROUTE_HOME=root, CODEX_HOME=root), \
+                patch('route.cli.PORT', free_port()), patch('route.cli.vault'), \
+                patch('route.cli.discover', return_value={'models': [row]}), patch('route.cli.check') as check:
+            session = Session()
+            session.load()
+            children = []
+
+            def start(sock, cfg):
+                child, port = start_gateway(sock, cfg)
+                children.append(child)
+                return child, port
+
+            with patch('route.picker.start_gateway', side_effect=start):
+                try:
+                    execute(session, 'connect', Mock(), initial_key='fixture-route')
+                    self.assertEqual(execute(session, 'status', None), 'Connected.')
+                    children[0].terminate()
+                    children[0].wait(timeout=5)
+                    self.assertTrue(session.active())
+                    self.assertIn('model gateway is unavailable', execute(session, 'status', None))
+                    execute(session, 'reconnect', Mock())
+                    self.assertEqual(execute(session, 'status', None), 'Connected.')
+                    self.assertEqual(len(children), 2)
+                    check.assert_called_once()
+                finally:
+                    session.stop()
+                    for child in children:
+                        if child.poll() is None:
+                            child.terminate()
+                        child.wait(timeout=5)
 
     def test_rejected_replacement_and_session_only(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as d, patch.dict(os.environ, ROUTE_HOME=d, CODEX_HOME=d), \

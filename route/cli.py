@@ -102,6 +102,7 @@ class Session:
 
     def start(self, key):
         self.admin.unlink(missing_ok=True)
+        (self.home / 'picker.token').unlink(missing_ok=True)
         relay = Relay(PORT, key, admin=self.admin, detached=True)
         try:
             write(self.credential, relay.token)
@@ -135,6 +136,11 @@ class Session:
         change(self.state, self.file, {'model_providers.route': provider, **self.image_settings()})
 
     def stop(self):
+        self.state.update(intended=False, waiting=False)
+        self.save()
+        if self.state.get('journal'):
+            change(self.state, self.file)
+        (self.home / 'picker.token').unlink(missing_ok=True)
         if self.active():
             control(self.admin, '/stop')
             for _ in range(100):
@@ -143,12 +149,7 @@ class Session:
                 time.sleep(.02)
             else:
                 raise RuntimeError('Timed out waiting for relay shutdown')
-        (self.home / 'picker.token').unlink(missing_ok=True)
         self.credential.unlink(missing_ok=True)
-        self.state.update(intended=False, waiting=False)
-        self.save()
-        if self.state.get('journal'):
-            change(self.state, self.file)
 
 
 @contextmanager
@@ -200,6 +201,13 @@ def install_picker(s):
 def execute(s, action, prompt, *, initial_key=None, progress=lambda label: nullcontext()):
     onboarding = action == 'onboard'
     state = s.state
+    if action in ('disconnect', 'forget'):
+        s.stop()
+        if action == 'forget' and (state.get('saved') or state.get('stale_saved')):
+            vault().delete_password(SERVICE, 'upstream')
+            state.update(saved=False, stale_saved=False)
+            s.save()
+        return execute(s, 'status', prompt)
     active = s.active()
     if action == 'onboard':
         if not active and state.get('saved') and state.get('model'):
@@ -216,17 +224,19 @@ def execute(s, action, prompt, *, initial_key=None, progress=lambda label: nullc
             action = 'replace' if active else 'connect'
     if action == 'status':
         if active:
-            return 'Connected.'
+            from .picker import gateway_status
+            if gateway_status(state) == 204:
+                return 'Connected.'
+            if not state.get('picker_port'):
+                return 'Project relay is running. Run route-for-codex onboard to finish setting up the model picker.'
+            if not state.get('picker_socket'):
+                return 'Project relay is running with an older model gateway. Run route-for-codex reconnect to verify it.'
+            return 'Project relay is running, but the model gateway is unavailable. Run route-for-codex reconnect, then reopen the chat.'
         if state.get('waiting'):
             return 'Waiting for unlock.'
+        if state.get('intended') or state.get('journal'):
+            return 'Project relay is unavailable. Run route-for-codex reconnect, or use route-for-codex disconnect to restore Codex settings.'
         return 'Disconnected.' + (' Your API key is saved on this device.' if state.get('saved') else '')
-    if action in ('disconnect', 'forget'):
-        s.stop()
-        if action == 'forget' and (state.get('saved') or state.get('stale_saved')):
-            vault().delete_password(SERVICE, 'upstream')
-            state.update(saved=False, stale_saved=False)
-            s.save()
-        return execute(s, 'status', prompt)
     if active and action in ('reconnect', 'login', 'test', 'select'):
         s.configure_images()
         change(s.state, s.file, s.image_settings())
@@ -273,6 +283,10 @@ def execute(s, action, prompt, *, initial_key=None, progress=lambda label: nullc
         return 'Reconnected.'
     if action == 'reconnect':
         if active:
+            from .picker import gateway_status
+            if state.get('model') and gateway_status(state) != 204:
+                install_picker(s)
+                return 'Reconnected.'
             return 'Already connected.'
         action = 'connect'
     if action in ('connect', 'replace'):
