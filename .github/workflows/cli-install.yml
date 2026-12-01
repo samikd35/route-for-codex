@@ -29,8 +29,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
-      ROUTE_INSTALL_REF: ${{ github.sha }}
-      NPX_ROUTE_SPEC: ${{ github.ref_name == 'main' && github.repository || format('{0}#{1}', github.repository, github.sha) }}
+      NPX_ROUTE_SPEC: ${{ format('github:{0}#{1}', github.repository, github.sha) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

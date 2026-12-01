@@ -17,16 +17,16 @@ download "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-$target.ta
 printf '%s  %s\n' "$digest" "$tmp/uv.tar.gz" | shasum -a 256 --status -c - || { echo "Installer runtime checksum mismatch" >&2; exit 1; }
 tar -xzf "$tmp/uv.tar.gz" -C "$tmp" "uv-$target/uv"
 uv="$tmp/uv-$target/uv"
-ref=${ROUTE_INSTALL_REF:?A full Route commit is required for this development bootstrap}
-case "$ref" in *[!0-9a-f]*) echo 'Invalid Route commit' >&2; exit 1 ;; esac
-[ "${#ref}" -eq 40 ] || { echo 'Invalid Route commit' >&2; exit 1; }
-echo 'Downloading Route…'
-download "https://codeload.github.com/samikd35/route-for-codex/tar.gz/$ref" "$tmp/route.tar.gz"
-mkdir "$tmp/source"
-tar -xzf "$tmp/route.tar.gz" --strip-components=1 -C "$tmp/source"
+route_commit='f34c7386fcf3005f7f2ace1b4d38dc78f27c4258'
+route_digest='8ae58e051a768a2d944d9c2b3aeadad429e680a8aa406cb03d6aac3fe33a39a1'
+echo "Downloading Route at $route_commit…"
+download "https://codeload.github.com/samikd35/route-for-codex/zip/$route_commit" "$tmp/route.zip"
+printf '%s  %s\n' "$route_digest" "$tmp/route.zip" | shasum -a 256 --status -c - || { echo 'Route source checksum mismatch' >&2; exit 1; }
+unzip -q "$tmp/route.zip" -d "$tmp"
+source_dir="$tmp/route-for-codex-$route_commit"
 quiet=--quiet
 for option in "$@"; do
     if [ "$option" = --verbose ]; then quiet=--verbose; fi
 done
 echo 'Preparing Python…'
-"$uv" "$quiet" run --no-project --managed-python --python 3.13 -- python -I "$tmp/source/tools/install_cli.py" "$uv" "$@"
+"$uv" "$quiet" run --no-project --managed-python --python 3.13 -- python -I "$source_dir/tools/install_cli.py" "$uv" "$@"

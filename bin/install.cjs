@@ -3,7 +3,7 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
 const args = process.argv.slice(2);
-const usage = 'Usage: npx samikd35/route-for-codex [--install-only] [--verbose]';
+const usage = 'Route for Codex installer [--install-only] [--verbose]';
 if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
   console.log(usage);
   process.exit(0);
