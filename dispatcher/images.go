@@ -56,7 +56,7 @@ func (g *gateway) bindTurn(r *http.Request, id, model, version string) bool {
 	return true
 }
 
-func (g *gateway) image(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) image(w http.ResponseWriter, r *http.Request, routeEnabled bool) {
 	id := r.Header.Get("X-Codex-Image-Turn-Id")
 	g.mu.RLock()
 	bound, ok := g.turns[identity(r, "turn:"+id)]
@@ -74,8 +74,16 @@ func (g *gateway) image(w http.ResponseWriter, r *http.Request) {
 		g.proxy(w, r, raw, g.native, false)
 		return
 	}
+	if !routeEnabled {
+		reject(w, http.StatusServiceUnavailable, "Route is disconnected. Reconnect to generate an image.")
+		return
+	}
 	if !g.eligibleAlias(bound.Version, bound.Model) {
 		reject(w, 403, "The Route model for this image turn is no longer eligible")
+		return
+	}
+	if !g.relayReady() {
+		reject(w, http.StatusBadGateway, "Route relay unavailable. Reconnect Route to generate an image.")
 		return
 	}
 	if r.URL.Path != "/v1/images/generations" {

@@ -26,7 +26,7 @@ func (d *dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	catalog := r.Method == "GET" && r.URL.Path == "/v1/models"
 	if _, known := g.config.Catalogs[version]; !known && len(g.config.CatalogCommand) > 0 &&
 		(catalog || r.Method == "POST") && validVersion.MatchString(version) &&
-		g.authorized(r) {
+		g.routeEnabled() && g.authorized(r, true) {
 		g = d.refresh(r.Context(), version)
 	}
 	g.ServeHTTP(w, r)
@@ -65,7 +65,7 @@ func (d *dispatcher) refresh(ctx context.Context, version string) *gateway {
 	defer d.update.Unlock()
 	current := d.active.Load()
 	cfg := current.config
-	if _, known := cfg.Catalogs[version]; known {
+	if _, known := cfg.Catalogs[version]; known || len(cfg.CatalogCommand) == 0 || !current.routeEnabled() {
 		return current
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
@@ -89,27 +89,41 @@ func (d *dispatcher) refresh(ctx context.Context, version string) *gateway {
 }
 
 func (d *dispatcher) control(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" || r.URL.Path != "/replace" {
+	if r.Method != "POST" || (r.URL.Path != "/replace" && r.URL.Path != "/configure") {
 		reject(w, 404, "Unsupported control operation")
 		return
 	}
-	var update struct {
-		RouteKey string
-		Catalogs map[string][]modelRow
-	}
-	body := http.MaxBytesReader(w, r.Body, catalogLimit)
-	dec := json.NewDecoder(body)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, catalogLimit))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&update) != nil || update.RouteKey == "" || len(update.Catalogs) == 0 {
-		reject(w, 400, "Invalid replacement credential or catalogs")
-		return
-	}
 	d.update.Lock()
 	defer d.update.Unlock()
 	current := d.active.Load()
 	cfg := current.config
-	cfg.RouteKey = update.RouteKey
-	cfg.Catalogs = update.Catalogs
+	if r.URL.Path == "/configure" {
+		var proposed config
+		if dec.Decode(&proposed) != nil {
+			reject(w, 400, "Invalid gateway configuration")
+			return
+		}
+		if !cfg.Loopback || !proposed.Loopback || cfg.Socket != proposed.Socket || cfg.Lease != proposed.Lease ||
+			cfg.NativeAuthFile != proposed.NativeAuthFile || cfg.RelayAdmin != proposed.RelayAdmin ||
+			cfg.NativeURL != proposed.NativeURL || cfg.RouteURL != proposed.RouteURL {
+			reject(w, 409, "Gateway belongs to another connection")
+			return
+		}
+		cfg = proposed
+	} else {
+		var update struct {
+			RouteKey string
+			Catalogs map[string][]modelRow
+		}
+		if dec.Decode(&update) != nil {
+			reject(w, 400, "Invalid replacement credential or catalogs")
+			return
+		}
+		cfg.RouteKey = update.RouteKey
+		cfg.Catalogs = update.Catalogs
+	}
 	next, err := newGateway(cfg)
 	if err != nil {
 		reject(w, 400, "Invalid replacement configuration")

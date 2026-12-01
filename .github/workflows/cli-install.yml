@@ -94,5 +94,10 @@ jobs:
             $cli = "$data/bin/route-for-codex.cmd"
           }
           python -m tests.installed $cli --source-python $python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Import Route from the installed package before adding the checkout's test fixtures.
+          $scenario = 'tests.test_installed_picker.InstalledPickerTest.test_native_chat_after_project_quota_and_terminal_disconnect'
+          & $python -I -c "import route, sys, unittest; sys.path.insert(0, sys.argv.pop(1)); unittest.main(module=None)" $env:GITHUB_WORKSPACE $scenario
+          exit $LASTEXITCODE
       - name: Re-run the public default command and cancel at the private prompt
         run: python -m tests.cli_prompt ${{ matrix.launcher }}

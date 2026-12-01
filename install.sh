@@ -17,8 +17,9 @@ download "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-$target.ta
 printf '%s  %s\n' "$digest" "$tmp/uv.tar.gz" | shasum -a 256 --status -c - || { echo "Installer runtime checksum mismatch" >&2; exit 1; }
 tar -xzf "$tmp/uv.tar.gz" -C "$tmp" "uv-$target/uv"
 uv="$tmp/uv-$target/uv"
-ref=${ROUTE_INSTALL_REF:-main}
-case "$ref" in *[!a-zA-Z0-9._-]*) echo 'Invalid Route revision' >&2; exit 1 ;; esac
+ref=${ROUTE_INSTALL_REF:?A full Route commit is required for this development bootstrap}
+case "$ref" in *[!0-9a-f]*) echo 'Invalid Route commit' >&2; exit 1 ;; esac
+[ "${#ref}" -eq 40 ] || { echo 'Invalid Route commit' >&2; exit 1; }
 echo 'Downloading Route…'
 download "https://codeload.github.com/samikd35/route-for-codex/tar.gz/$ref" "$tmp/route.tar.gz"
 mkdir "$tmp/source"

@@ -1,4 +1,4 @@
-// The combined-provider proof runs in a private directory and receives credentials on stdin.
+// The combined gateway runs in a private directory and receives credentials on stdin.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +40,8 @@ func field(row modelRow, name string) string {
 type config struct {
 	Socket, Lease, GatewayToken, RouteKey string
 	NativeURL, RouteURL                   string
-	NativeAuthFile                        string
+	NativeAuthFile, RelayAdmin            string
+	Loopback                              bool
 	// The proof stages one catalog per installed client version.
 	CatalogCommand []string
 	Catalogs       map[string][]modelRow
@@ -109,8 +111,30 @@ func nativeHeaders(in, out http.Header) {
 	}
 }
 
-func (g *gateway) authorized(r *http.Request) bool {
-	if equalToken(r.Header.Values("X-Route-Token"), g.config.GatewayToken) {
+func (g *gateway) routeEnabled() bool {
+	if g.config.Lease == "" {
+		return true
+	}
+	value, err := os.ReadFile(g.config.Lease)
+	return err == nil && subtle.ConstantTimeCompare(value, []byte(g.config.GatewayToken)) == 1
+}
+
+func (g *gateway) relayReady() bool {
+	if g.config.RelayAdmin == "" {
+		return true
+	}
+	// Before sending project requests to the TCP port, check that Route still
+	// owns the private admin socket for that relay.
+	conn, err := net.DialTimeout("unix", g.config.RelayAdmin, time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func (g *gateway) authorized(r *http.Request, routeEnabled bool) bool {
+	if routeEnabled && equalToken(r.Header.Values("X-Route-Token"), g.config.GatewayToken) {
 		return true
 	}
 	if g.config.NativeAuthFile == "" || r.Header.Get("ChatGPT-Account-ID") == "" {
@@ -206,10 +230,12 @@ func (g *gateway) nativeCatalog(r *http.Request, version string) ([]modelRow, er
 	return payload.Models, nil
 }
 
-func (g *gateway) catalog(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) catalog(w http.ResponseWriter, r *http.Request, routeEnabled bool) {
 	version := requestVersion(r)
 	rows, ok := g.config.Catalogs[version]
-	if !ok {
+	if !routeEnabled {
+		rows = nil
+	} else if !ok {
 		reject(w, 409, "No Route catalog for this Codex version")
 		return
 	}
@@ -268,12 +294,23 @@ func (g *gateway) eligibleAlias(version, model string) bool {
 }
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !g.authorized(r) {
+	routeEnabled := g.routeEnabled()
+	if g.config.Loopback && r.Method == http.MethodHead && r.URL.Path == "/health" {
+		w.Header().Set("X-Route-Gateway", filepath.Base(g.config.Socket))
+		w.Header().Set("Cache-Control", "no-store")
+		if routeEnabled {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		return
+	}
+	if !g.authorized(r, routeEnabled) {
 		reject(w, 401, "Local gateway credential rejected")
 		return
 	}
 	if r.Method == "GET" && r.URL.Path == "/v1/models" {
-		g.catalog(w, r)
+		g.catalog(w, r, routeEnabled)
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/responses" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
@@ -283,7 +320,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" && (r.URL.Path == "/v1/images/generations" || r.URL.Path == "/v1/images/edits") {
-		g.image(w, r)
+		g.image(w, r, routeEnabled)
 		return
 	}
 	if r.Method != "POST" || (r.URL.Path != "/v1/responses" && r.URL.Path != "/v1/responses/compact") {
@@ -319,8 +356,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "Stateless HTTP requires replayed conversation input")
 		return
 	}
+	model := field(fields, "model")
+	isRoute := strings.HasPrefix(model, "route-")
+	if isRoute && !routeEnabled {
+		reject(w, http.StatusServiceUnavailable, "Route is disconnected. Reconnect to use this model.")
+		return
+	}
 	version := requestVersion(r)
-	if _, ok := g.config.Catalogs[version]; !ok {
+	if _, ok := g.config.Catalogs[version]; routeEnabled && !ok {
 		// A fixture or client without a Version header can use a single staged version.
 		if version != "" || len(g.config.Catalogs) != 1 {
 			reject(w, 409, "Unsupported Codex version")
@@ -330,12 +373,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			version = v
 		}
 	}
-	model := field(fields, "model")
 	target := g.native
-	isRoute := strings.HasPrefix(model, "route-")
 	if isRoute {
 		if !g.eligibleAlias(version, model) {
 			reject(w, 400, "Unknown or revoked Route model")
+			return
+		}
+		if !g.relayReady() {
+			reject(w, http.StatusBadGateway, "Route relay unavailable. Reconnect Route to use this model.")
 			return
 		}
 		fields["model"], _ = json.Marshal(strings.TrimPrefix(model, "route-"))
@@ -421,11 +466,15 @@ func run() error {
 	if err != nil || !dir.IsDir() || (runtime.GOOS != "windows" && dir.Mode().Perm()&0077 != 0) {
 		return errors.New("dispatcher socket requires a private directory")
 	}
-	addr, err := net.Listen("unix", c.Socket)
+	network, address := "unix", c.Socket
+	if c.Loopback {
+		network, address = "tcp4", "127.0.0.1:0"
+	}
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		return err
 	}
-	defer addr.Close()
+	defer listener.Close()
 	controlSocket, err := net.Listen("unix", c.Socket+".control")
 	if err != nil {
 		return err
@@ -437,21 +486,33 @@ func run() error {
 	defer controlServer.Close()
 	go controlServer.Serve(controlSocket)
 	server := http.Server{Handler: dispatch, ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	if c.Loopback {
+		portFile := c.Socket + ".port"
+		if err := os.WriteFile(portFile, []byte(strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)), 0600); err != nil {
+			return err
+		}
+		defer os.Remove(portFile)
+	}
 	if c.Lease != "" {
 		go func() {
-			// Allow the parent to stage Caddy and atomically publish the new token.
+			// Give setup time to publish the lease after the gateway is listening.
 			time.Sleep(10 * time.Second)
 			for {
-				value, err := os.ReadFile(c.Lease)
-				if err != nil || !equalToken([]string{"Bearer " + string(value)}, c.GatewayToken) {
-					server.Close()
-					return
+				if g := dispatch.active.Load(); !g.routeEnabled() {
+					// An already-open native Codex chat may still use this address.
+					if _, err := os.Stat(c.NativeAuthFile); !c.Loopback || c.NativeAuthFile == "" || errors.Is(err, os.ErrNotExist) {
+						server.Close()
+						return
+					}
 				}
 				time.Sleep(time.Second)
 			}
 		}()
 	}
-	return server.Serve(addr)
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 func main() {

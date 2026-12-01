@@ -21,8 +21,8 @@ $showDetails = $PSBoundParameters.ContainsKey('Verbose')
         if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $digest) { throw 'uv download checksum mismatch' }
         Expand-Archive $zip (Join-Path $tmp 'uv')
         $uv = (Get-ChildItem (Join-Path $tmp 'uv') -Recurse -Filter 'uv.exe' -File).FullName
-        $ref = if ($env:ROUTE_INSTALL_REF) { $env:ROUTE_INSTALL_REF } else { 'main' }
-        if ($ref -notmatch '^[a-zA-Z0-9._-]+$') { throw 'Invalid Route revision' }
+        $ref = $env:ROUTE_INSTALL_REF
+        if ($ref -cnotmatch '^[0-9a-f]{40}$') { throw 'A full Route commit is required for this development bootstrap' }
         Write-Host 'Downloading Route...'
         $source = Join-Path $tmp 'source'
         $zip = Join-Path $tmp 'route.zip'
