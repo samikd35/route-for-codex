@@ -1,98 +1,128 @@
 # Route for Codex
 
-Route lets you use your OpenAI project key for coding and image generation in local Codex sessions. It runs on your computer. Your project pays for model and image requests. The signed-out macOS CLI has passed the live image check on Sol and Astra. [Qualification record](docs/qualification.md)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Install and connect from the terminal
+Route adds your OpenAI project models to Codex CLI and Desktop. With a file-backed ChatGPT sign-in, you can switch between ChatGPT and your project key in the same conversation. With a project key alone, you can use Route for coding and image generation. The gateway runs on your computer.
 
-In your project folder, run the same command in macOS Terminal or Windows PowerShell. It uses Node.js with npm (`npx`) and Git to start the installer from this GitHub repository.
+## Install the beta candidate
+
+On macOS or Windows, open a terminal in your project folder. With Node.js, npm and Git installed, run the pinned installer.
 
 ```sh
-npx samikd35/route-for-codex
+npx github:samikd35/route-for-codex#7e1d3c1d4ad2f724e5593e2131fc9ad3b07804fc
 ```
 
-If npm asks to install the package, answer **y**. The wizard downloads a checksum-verified gateway and shows progress while installing. Add `--verbose` for dependency output and installation paths. Route installs its runtime and adds the official Codex CLI if it is missing. To install now and connect later, use `npx samikd35/route-for-codex --install-only`.
+Add `--install-only` to connect later or `--verbose` to see installation details. The installer adds the official Codex CLI if it is missing. For an update, use the command published for the new candidate.
+
+The [installer](https://github.com/samikd35/route-for-codex/commit/7e1d3c1d4ad2f724e5593e2131fc9ad3b07804fc) verifies the SHA-256 of the [tested Route source](https://github.com/samikd35/route-for-codex/commit/f34c7386fcf3005f7f2ace1b4d38dc78f27c4258) before unpacking it. [Beta test results](docs/qualification.md#december-1-beta-candidate)
 
 <details>
-<summary>Install on a computer without Node.js or Git</summary>
+<summary>Install without Node.js or Git</summary>
 
 **macOS Terminal**
 
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/samikd35/route-for-codex/main/install.sh)"
+(
+  set -e
+  file="$(mktemp)"
+  trap 'rm -f "$file"' EXIT
+  curl -fsSL 'https://raw.githubusercontent.com/samikd35/route-for-codex/7e1d3c1d4ad2f724e5593e2131fc9ad3b07804fc/install.sh' -o "$file"
+  printf '%s  %s\n' '82bcc29a7f41db50df8f6ed6491fa9bfcfd6ba292d1f0544939db888b849771c' "$file" | shasum -a 256 -c -
+  /bin/bash "$file"
+)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-Invoke-RestMethod https://raw.githubusercontent.com/samikd35/route-for-codex/main/install.ps1 | Invoke-Expression
+$file = Join-Path ([IO.Path]::GetTempPath()) ("route-" + [guid]::NewGuid() + ".ps1")
+try {
+    Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/samikd35/route-for-codex/7e1d3c1d4ad2f724e5593e2131fc9ad3b07804fc/install.ps1' -OutFile $file -ErrorAction Stop
+    if ((Get-FileHash $file -Algorithm SHA256).Hash -ne 'f9be7e43185390e470b7b9e318ed58a855c6087b6ac8efb6c259ddb7e5192608') {
+        throw 'Installer checksum mismatch'
+    }
+    & $file
+} finally {
+    Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+}
 ```
+
+To install only, pass `--install-only` to the downloaded macOS script or `-InstallOnly` to the Windows script.
 
 </details>
 
-1. Paste your OpenAI project API key at the private terminal prompt. Route checks model access and verifies the connection with two billable model requests.
-2. Wait for **Ready to use Route**. Setup checks the visible model list for the CLI, the active local Codex service, and detected Desktop binaries. Route builds a matching catalog when an updated client requests it. Choose **Route 6.2 Sol** or another **Route** row to use your project key. With Codex's file-backed ChatGPT sign-in, you can reopen a native chat and switch models in that same chat. In the terminal, enter `/model` to find Route below the ordinary models. With only a project key, setup selects an eligible Route model for new chats.
-3. In a project folder, press Enter to open Codex there. From your home folder, setup finishes with instructions to open a project. Later, open a fresh terminal in any project and run `codex`.
+## Connect and choose who pays
 
-The install runs under your user account. It leaves the system networking command `route` available. Route uses Keychain or Windows Credential Manager for the key and offers session-only use when secure storage is unavailable. Your OpenAI project pays for requests sent through Route.
+1. Enter your project API key at the private setup prompt. Verifying a new key makes **two billable model requests** to your project.
+2. When setup reports **Ready to use Route**, open the model picker in Codex Desktop or type `/model` in the CLI. Reopen an existing native chat once to load the combined picker.
+3. Choose a model for your next turn. Route shows the project models your key can access.
 
-| From a fresh terminal | Command |
+| Model in the picker | Billing account |
 | --- | --- |
-| Finish or retry terminal setup | `route-for-codex onboard` |
-| Check whether the relay is running | `route-for-codex status` |
-| Change the API key | `route-for-codex replace` |
-| Restore your previous Codex settings | `route-for-codex disconnect` |
-| Restart the CLI-installed relay after login | `route-for-codex reconnect` |
-| Disconnect and remove the locally saved key | `route-for-codex forget` |
+| Ordinary Codex model, such as **GPT-6.2 Sol** | Your signed-in ChatGPT account |
+| Branded model, such as **Route 6.2 Sol** | Your OpenAI API project |
 
-To install only, add `-- --install-only` after the macOS command. On Windows run `& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/samikd35/route-for-codex/main/install.ps1))) -InstallOnly`. Rerun the installer for updates. The desktop development packages are also available from the [installer workflow](https://github.com/samikd35/route-for-codex/actions/workflows/build-installers.yml), including an unsigned Apple Silicon package, a Windows x64 installer and a Debian package. See the [qualification record](docs/qualification.md) for platform coverage.
+If your project runs out of credit, select an ordinary model to continue with ChatGPT. To turn off Route, run `route-for-codex disconnect`. An open native chat can continue on the same thread. For an API-key-only session, replenish the project or replace its key to continue using Route models.
 
-## Run from source
+## Manage the connection
 
-Use Python 3.11+ with Tk (3.13+ on Windows), a recent Codex CLI with `codex debug models --bundled`, and Homebrew on Apple Silicon macOS or Go on other build hosts. The macOS and Linux commands below create a private Python environment inside your clone.
+| Command | Use it to |
+| --- | --- |
+| `route-for-codex onboard` | Set up or verify a project key |
+| `route-for-codex status` | Check the local project relay and model gateway |
+| `route-for-codex reconnect` | Reconnect a saved key or repair an unavailable gateway |
+| `route-for-codex replace` | Switch project keys |
+| `route-for-codex disconnect` | Restore your previous Codex settings and keep a saved key |
+| `route-for-codex forget` | Disconnect and remove the saved key from this device |
+
+A healthy local connection can still receive a project quota error from OpenAI. If status reports an unavailable gateway, run `route-for-codex reconnect`, then reopen the chat. Before uninstalling, run `disconnect` or `forget` so Route restores the settings it changed.
+
+Route uses the operating system’s credential store and offers session-only use if secure storage is unavailable. A separate OS account isolates the credential store for testing. `CODEX_HOME` and `ROUTE_HOME` select the Codex profile and Route’s local state.
+
+## Platform coverage
+
+| Platform | Available for testing |
+| --- | --- |
+| macOS | Terminal installer and development Apple Silicon package. The CLI and bundled Desktop engine have exercised same-chat disconnect. Interactive Desktop qualification is open. |
+| Windows | Terminal installer and per-user x64 development package. Interactive setup, restart and Codex Desktop still need Windows 11 testing. |
+| Debian 13 | Development `.deb`. Graphical Desktop, login recovery and Secret Service still need testing on a desktop system. |
+
+Development packages are available from the [native installer workflow](https://github.com/samikd35/route-for-codex/actions/workflows/build-installers.yml). For a beta report, include the OS, CPU architecture, Route commit, Codex version, client and the steps you took. Remove keys and authorization headers from anything you share. [Platform qualification record](docs/qualification.md)
+
+## Development
+
+From a clone, check out the tested revision to reproduce this candidate. Source builds use Python 3.11+ with Tk (3.13+ on Windows), a Codex CLI with `codex debug models --bundled`, and Homebrew on Apple Silicon macOS or Go on other build hosts.
 
 ```sh
 git clone https://github.com/samikd35/route-for-codex.git
 cd route-for-codex
+git checkout --detach f34c7386fcf3005f7f2ace1b4d38dc78f27c4258
 python3 tools/install.py --connect
-codex
+.venv/bin/python -m unittest discover -v
 ```
 
-Keep the checkout in place. Codex launches Route from that environment. Omit `--connect` to install without entering a key. On Apple Silicon, if the Homebrew bottle has moved on, add `--from-go` with Go installed. On Windows, clone the same repository and from PowerShell in the checkout run:
+On Windows, use `py -3.13 tools\install.py --connect`. Omit `--connect` to install only. On macOS, `--from-go` builds the relay when the Homebrew bottle is unavailable. Keep the checkout in place so Codex can launch its helpers. The automated suite uses disposable profiles and fixture credentials.
 
-```powershell
-py -3.13 tools\install.py --connect
-codex
-```
+<details>
+<summary>Build a native development package</summary>
 
-For the setup window on macOS or Linux, run `.venv/bin/route-for-codex setup`. On Windows use `.\.venv\Scripts\route-for-codex.exe setup`. Use `select` to choose another eligible model and `test` to repeat verification. To run the source tests, use `.venv/bin/python -m unittest discover -v`. They use temporary profiles and dummy credentials. The coding fixture runs the actual Codex executable.
-
-The upstream key goes to the OS credential store, or remains in relay memory for a session-only connection. The credential helper reads only a local token from the private Route directory. Caddy consumes its configuration on stdin, disables config persistence and emits no request logs. Rotation reloads it via a private filesystem socket. `CODEX_HOME` selects the Codex profile; `ROUTE_HOME` selects private Route state (default `~/.route`). These overrides do **not** isolate the OS keychain: use a separate OS account for live qualification. Disconnect or Forget before removing an installed build.
-
-The [combined-picker proof](docs/combined-picker-proof.md) runs separately in a disposable profile. Setup retains the legacy providers for existing Route chats. For a file-backed ChatGPT sign-in, the built-in provider uses Route's loopback gateway, which validates requests against the current local Codex sign-in. Other profiles use the registered combined provider for new chats.
-
-## Generate an image using only your API key
-
-1. If Route is already connected, continue to step 2. Otherwise run `route-for-codex onboard` and select a Route model in a new chat. Your key needs access to the selected coding model and `gpt-image-2`.
-2. Run `codex` in a project folder. Ask **Use Route’s generate_image tool to create a red kite above a blue lake. Save it as kite.png and make an index.html that displays it.** Approve the tool call if prompted. Each generation uses your OpenAI project.
-3. Open the resulting `index.html` and confirm the illustration is visible. The [repeatable image check and results](docs/api-key-only-images.md) include the exact qualification prompt and verified image hashes.
-
-## Development installers
+Build on the target OS. The macOS package contains Route.app and a login agent, the Windows per-user installer adds Start menu and login shortcuts, and the Debian package adds an application entry and a terminal command.
 
 ```sh
 .venv/bin/python -m pip install 'pyinstaller>=6.12,<7'
 .venv/bin/python tools/package.py
 ```
 
-Build on the target OS. macOS produces an unsigned `.pkg` with Route.app, a CLI and a login agent. Debian produces a `.deb` with an application menu entry, XDG login entry and `/usr/bin/route-for-codex`. Windows uses Go, Python 3.13+ and Inno Setup `ISCC` to build a per-user installer with Start menu and login shortcuts. An editable source installation supports the `login` action when explicitly invoked.
-
-The Linux container build uses digest-pinned Python and Caddy images, runs relay and lifecycle tests, and installs the Debian package in the container to check its terminal command. From a fresh checkout:
+To build the Debian package in a container, run the following command.
 
 ```sh
 docker buildx build --output type=local,dest=dist -f tools/linux.Dockerfile .
 ```
 
-For design and acceptance criteria, see [architecture](ARCHITECTURE.md), [spec](.scratch/relay/spec.md), and [tickets](.scratch/relay/issues/).
+</details>
 
-The [installer workflow](https://github.com/samikd35/route-for-codex/actions/workflows/build-installers.yml) builds development packages after packaging or application changes on `main`. Sign in to GitHub, open a successful run, and download the artifact for your platform. Maintainers can also start a build manually. The stable release will include the qualified native packages and their SHA-256 checksums together once each supported client and OS passes the [release checks](docs/qualification.md).
+Read the [architecture](ARCHITECTURE.md), [combined model picker proof](docs/combined-picker-proof.md), [API-key-only image example](docs/api-key-only-images.md), and [release checks](docs/qualification.md) for implementation details and reproducible tests.
 
-Route source is licensed under [MIT](LICENSE). The bundled Caddy relay carries its own [Apache 2.0 license](route/bin/LICENSE).
+## License
+
+Route is licensed under the [MIT License](LICENSE), copyright 2026 Route contributors. The bundled Caddy relay carries the [Apache License 2.0](route/bin/LICENSE).

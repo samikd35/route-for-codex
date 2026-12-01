@@ -1,6 +1,24 @@
 # Development evidence
 
-This is not a release announcement. Local fixture passes, a working installer payload, and live Codex qualification are separate milestones.
+This record identifies the Route build, Codex clients and credential type used for each check.
+
+## December 1 beta candidate
+
+The [terminal launcher](https://github.com/samikd35/route-for-codex/commit/7e1d3c1d4ad2f724e5593e2131fc9ad3b07804fc) downloads [Route source f34c738](https://github.com/samikd35/route-for-codex/commit/f34c7386fcf3005f7f2ace1b4d38dc78f27c4258). Its source ZIP has SHA-256 `8ae58e051a768a2d944d9c2b3aeadad429e680a8aa406cb03d6aac3fe33a39a1`. Every file in the ZIP matched the tested Git tree.
+
+On Apple Silicon macOS 26.2, the stock CLI and the engine bundled with Desktop both reported `0.171.0-alpha.13.2`. Each ran a separate disposable, file-backed ChatGPT profile with synthetic credentials and two local upstreams.
+
+1. A native turn received a random value in a new chat. A funded Route turn saw that value in the same conversation.
+2. The project upstream returned HTTP 429 with `insufficient_quota`. Codex reported the billing failure. Only the project upstream received the failed turn.
+3. A separate terminal process ran `route-for-codex disconnect`. The original running client recalled the value through the native upstream, using the original thread ID.
+
+The status regression stops the model gateway while keeping the project relay running. Status identifies the unavailable gateway, and Reconnect repairs it without repeating the billable setup check. The local health probe sends no credentials. The suite also covers unexpected relay loss, token invalidation and restoring Codex settings.
+
+To repeat the stock-client scenario after installing from source, run `.venv/bin/python -m unittest tests.test_installed_picker.InstalledPickerTest.test_native_chat_after_project_quota_and_terminal_disconnect`. The installed-package workflow runs the same scenario using the packaged Python. [Terminal installer jobs](https://github.com/samikd35/route-for-codex/actions/runs/46737634434) · [Native package jobs](https://github.com/samikd35/route-for-codex/actions/runs/46736600373)
+
+The interactive Desktop picker, real-account Windows 11 and graphical Debian 13 remain open for human beta testing.
+
+## Earlier development results
 
 | Target | Observed in this workspace | Still required |
 | --- | --- | --- |
